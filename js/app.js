@@ -563,7 +563,7 @@ function apply(task, changes, onNext) {
 function act(action, task) {
   const sheet = sheetOf(task);
   const changes = changesFor(action, task, sheet.me);
-  const previous = Object.fromEntries(Object.keys(changes).map((k) => [k, task[k]]));
+  const previous = Object.fromEntries(Object.keys(changes).map((k) => [k, task[k] ?? '']));
   const id = task['ID'];
   let next;
   const saved = apply(task, changes, (created) => { next = created; });
@@ -633,32 +633,32 @@ function openMembers(form, sheet = current) {
   let invitation = null;
   const draw = () => peopleBox.replaceChildren(peoplePanel({
     names: members(sheet), me: sheet.me, readOnly: sheet.readOnly, save, redraw: draw, onClose: () => peopleBox.close(),
-    onIdentity: demo || form ? null : () => { peopleBox.close(); changeIdentity(sheet); },
     sharing: demo ? null : { share, send, copy, resend: () => { invitation = { email: '' }; draw(); peopleBox.scrollTop = 0; }, invitation },
   }));
-  const link = () => inviteLink(site, sheet.id, { from: session.name || sheet.me, board: sheet.title });
-  const outcome = (result) => ({
+  const link = (name) => inviteLink(site, sheet.id, { from: session.name || sheet.me, board: sheet.title, name });
+  const outcome = (result, link) => ({
     shared: t('Invitation prête : termine l\'envoi dans l\'appli choisie.'),
     copied: t('Lien copié. Colle-le dans un texto ou Messenger.'),
-    manual: t('Copie ce lien : {link}', { link: link() }),
+    manual: t('Copie ce lien : {link}', { link }),
     cancelled: '',
   })[result];
-  const send = async (email) => outcome(await sendInvite({ plugin: invitePlugin(), navigator }, {
-    title: 'ConsiderTaskDone', url: link(),
+  const send = async ({ email, name }) => outcome(await sendInvite({ plugin: invitePlugin(), navigator }, {
+    title: 'ConsiderTaskDone', url: link(name),
     text: email ? t('Je t\'invite à notre liste de tâches partagée. Touche le lien, puis connecte-toi avec {email}.', { email })
       : t('Je t\'invite à notre liste de tâches partagée. Touche le lien pour la voir.'),
-  }));
-  const copy = async () => outcome(await copyLink(navigator, link()));
-  async function share(email, name) {
+  }), link(name));
+  const copy = async ({ name }) => outcome(await copyLink(navigator, link(name)), link(name));
+  async function share(email, typed) {
+    const name = typed.trim().replace(/\s+/g, ' ');
     try {
       // Le courriel de Google sert de secours : son bouton « Ouvrir » mène à la feuille, pas à l'appli.
       await shareSheet(keeper.fetch((...request) => fetch(...request)), await token(), sheet.id,
-        { email, message: t('Touche ce lien pour voir nos tâches dans ConsiderTaskDone (pas le bouton « Ouvrir » de Google) : {link}', { link: link() }) });
+        { email, message: t('Touche ce lien pour voir nos tâches dans ConsiderTaskDone (pas le bouton « Ouvrir » de Google) : {link}', { link: link(name) }) });
     } catch (error) {
       throw new Error(error instanceof TypeError ? friendly(error) : error.message);
     }
-    await noteAccount(sheet, name.trim().replace(/\s+/g, ' '));
-    invitation = { email };
+    await noteAccount(sheet, name);
+    invitation = { email, name };
     peopleBox.scrollTop = 0;
   }
   async function save(change) {
@@ -1261,9 +1261,9 @@ function guessName(names, from) {
   return (mine && others.find((n) => mine.startsWith(fold(n)) || fold(n).startsWith(mine))) || (others.length === 1 ? others[0] : '');
 }
 
-function askIdentity(names, { current = null, joining = null } = {}) {
+function askIdentity(names, { joining = null } = {}) {
   return new Promise((resolve) => {
-    const guess = joining ? guessName(names, joining.from) : names.includes(current) ? current : names[0];
+    const guess = joining ? guessName(names, joining.from) : names[0];
     const known = select('known', [...names, OTHER], guess, {}, (name) => (name === OTHER ? t('Autre nom') : name));
     if (!names.length) known.value = OTHER;
     else if (!guess) {
@@ -1394,7 +1394,7 @@ async function revalidate() {
 }
 
 // Rend vrai si le tableau vient d'être ajouté à la liste.
-async function openBoard(id, { ask = false, joining = null, keep = false } = {}) {
+async function openBoard(id, { joining = null, keep = false } = {}) {
   const candidate = boardStore(id);
   const saved = demo ? DEMO_ME : store.get(userKey(`me.${id}`));
   const added = !demo && !knows(id);
@@ -1413,9 +1413,9 @@ async function openBoard(id, { ask = false, joining = null, keep = false } = {})
   const names = data.choices['Assigné à'].filter((n) => n !== UNASSIGNED);
   // Un nom retiré de la liste ailleurs n'est pas rajouté en silence : on redemande.
   const trusted = saved && (!names.length || names.includes(saved) || !info.canEdit) ? saved : null;
-  const before = sheets.get(id)?.me;
-  let name = trusted ?? (ask ? null : matchName(session?.name, names));
-  if (!name) name = (await askIdentity(names, { current: ask ? before : null, joining })).replaceAll(',', ' ');
+  // Invitée par son nom : on ne le redemande pas (un nom déjà retenu sur l'appareil passe avant).
+  let name = trusted ?? matchName(joining?.name, names) ?? matchName(session?.name, names);
+  if (!name) name = (await askIdentity(names, { joining })).replaceAll(',', ' ');
   if (!demo) {
     store.set(userKey(`me.${id}`), name);
     remember({ id, title: info.title });
@@ -1447,13 +1447,6 @@ function openSettings() {
 }
 
 // Sans réseau, le nom d'avant est remis : le tableau doit rester lisible.
-function changeIdentity({ id }) {
-  const key = userKey(`me.${id}`);
-  const before = store.get(key);
-  store.set(key, null);
-  openBoard(id, { ask: true, keep: true }).catch((e) => { store.set(key, before); toast(friendly(e)); });
-}
-
 // Tirer vers le bas pour actualiser.
 let pullFrom = null;
 addEventListener('touchstart', (e) => { pullFrom = scrollY === 0 && !dialog.open ? e.touches[0].clientY : null; }, { passive: true });
