@@ -218,5 +218,13 @@ export function createLocal({ remote, db, key, email, now = () => new Date(), on
       return names;
     },
     addPerson: (name) => remote.addPerson(name),
+    // La copie de l'appareil suit aussi : l'écran la relit après chaque changement.
+    async markAccount(name) {
+      await remote.markAccount(name);
+      await mutate((state) => {
+        const accounts = state.choices?.['Comptes'] ?? [];
+        if (state.choices && !accounts.includes(name)) state.choices = { ...state.choices, 'Comptes': [...accounts, name] };
+      });
+    },
   };
 }
